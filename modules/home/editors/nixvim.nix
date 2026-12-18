@@ -496,6 +496,7 @@ in
 
     # Diagnostic UI and notify background tweaks
     extraConfigLua = ''
+      assert(loadfile("${./ml.lua}"))("${./trace_ml.py}")
             -- Inline diagnostics (virtual text) similar to NVF virtual_lines
             vim.diagnostic.config({
               virtual_text = { prefix = "●", spacing = 2 },
@@ -505,10 +506,7 @@ in
               signs = true,
             })
 
-      vim.keymap.set("n", "<leader>nc", function()
-        vim.cmd("MoltenEvaluateOperator")
-        vim.api.nvim_feedkeys("ic", "n", false)
-      end, { desc = "Notebook: run current cell" })
+
 
 
             -- Basic LSP keymaps when LSP attaches
@@ -536,10 +534,7 @@ in
               })
             end
 
-       vim.keymap.set("n", "<leader>nc", function()
-        vim.cmd("MoltenEvaluateOperator")
-        vim.api.nvim_feedkeys("ic", "n", false)
-      end, { desc = "Notebook: run current cell" })     -- Notify background using Stylix palette
+     -- Notify background using Stylix palette
             local ok, notify = pcall(require, 'notify')
             if ok then
               notify.setup({ background_colour = "#${notifyBg}" })

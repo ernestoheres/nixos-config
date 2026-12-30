@@ -1,0 +1,7 @@
+.env
+__pycache__/
+.ruff_cache/
+*.onnx*
+*.wav
+*.bin
+*.gguf

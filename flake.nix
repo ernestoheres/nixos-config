@@ -9,6 +9,7 @@
     #hyprland.url = "github:hyprwm/Hyprland"; # hyprland development
     alejandra.url = "github:kamadorueda/alejandra";
     sops-nix.url = "github:Mic92/sops-nix";
+    llm-agents.url = "github:numtide/llm-agents.nix";
     codex-desktop-linux.url = "github:ilysenko/codex-desktop-linux";
     opencode = {
       url = "github:anomalyco/opencode";
@@ -29,8 +30,6 @@
       url = "git+https://git.outfoxxed.me/outfoxxed/quickshell";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Keep Caelestia's own Quickshell/Qt package set together.
-    caelestia-shell.url = "github:caelestia-dots/shell/20e625d6bf1a9d0bb7625a4bb814797d187b075d";
   };
 
   outputs =
@@ -94,18 +93,6 @@
                 home.username = username;
                 home.homeDirectory = "/home/${username}";
                 home.stateVersion = "24.05";
-                home.packages = [
-                  (inputs.caelestia-shell.packages.${system}.with-cli.overrideAttrs (old: {
-                    patches = (old.patches or [ ]) ++ [
-                      ./modules/home/caelestia-workspace-shapes.patch
-                      ./modules/home/caelestia-lock-no-notifs-gif.patch
-                      ./modules/home/caelestia-lock-intro-gif.patch
-                      ./modules/home/caelestia-notification-restore.patch
-                    ];
-                  }))
-                  inputs.caelestia-shell.inputs.caelestia-cli.packages.${system}.default
-                ];
-
                 # Import your copied HM modules
                 imports = [
                   ./modules/home/default.nix

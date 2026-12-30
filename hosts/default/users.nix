@@ -33,9 +33,11 @@ in
         inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default
         bun
         gh
+        obsidian
         vscode
         codex
         claude-code
+        inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop
         harlequin
         unityhub
         discord
@@ -48,6 +50,7 @@ in
         jdk21
         libreoffice
         firefox
+        thunderbird
         spotify
         jetbrains.dataspell
         jetbrains.rider

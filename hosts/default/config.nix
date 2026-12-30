@@ -16,6 +16,7 @@ in
     ./hardware.nix
     ./users.nix
     ./packages-fonts.nix
+    ../../modules/health
     ../../modules/amd-drivers.nix
     ../../modules/nvidia-drivers.nix
     ../../modules/nvidia-prime-drivers.nix
@@ -32,7 +33,6 @@ in
     #kernelPackages = pkgs.linuxPackages_latest; # Kernel
 
     kernelParams = [
-      "systemd.mask=systemd-vconsole-setup.service"
       "systemd.mask=dev-tpmrm0.device" # this is to mask that stupid 1.5 mins systemd bug
       "nowatchdog"
       "modprobe.blacklist=sp5100_tco" # watchdog for AMD
@@ -122,9 +122,34 @@ in
     nvidia.enable = true;
     nvidia-prime = {
       enable = true;
-      intelBusID = "PCI:4:0:0";
       nvidiaBusID = "PCI:1:0:0";
     };
+  };
+  hardware.nvidia = {
+    prime.intelBusId = lib.mkForce "";
+    prime.amdgpuBusId = "PCI:6:0:0";
+    # Keep NVIDIA KMS for HDMI/DP; let the driver suspend only when idle.
+    powerManagement.finegrained = lib.mkForce true;
+  };
+
+  # On this OMEN power-profiles-daemon uses the ACPI platform profile.
+  systemd.services.omen-cpu-boost = {
+    wantedBy = [ "multi-user.target" ];
+    after = [ "power-profiles-daemon.service" ];
+    serviceConfig.Restart = "on-failure";
+    script = ''
+      boost=/sys/devices/system/cpu/cpufreq/boost
+      while true; do
+        target=0
+        if [[ $(</sys/firmware/acpi/platform_profile) == performance ]]; then
+          target=1
+        fi
+        if [[ $(<"$boost") != "$target" ]]; then
+          echo "$target" > "$boost"
+        fi
+        sleep 1
+      done
+    '';
   };
   vm.guest-services.enable = false;
   local.hardware-clock.enable = false;
@@ -228,12 +253,6 @@ in
 
     #ipp-usb.enable = true;
 
-    #syncthing = {
-    #  enable = false;
-    #  user = "${username}";
-    #  dataDir = "/home/${username}";
-    #  configDir = "/home/${username}/.config/syncthing";
-    #};
   };
 
   systemd.services.flatpak-repo = {

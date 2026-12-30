@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$(realpath "$0")")"
+data=${DICTATE_DATA:-$HOME/.local/share/dictate}
+config=${DICTATE_ENV:-$HOME/.config/dictate/.env}
+python="$data/stream-runtime/bin/python3"
+mode=${2:-dictate}
+case "$mode:${1:-}" in
+  command:start|command:stop|command:abort|command:session|dictate:start|dictate:stop) ;;
+  *) exit 2 ;;
+esac
+umask 077
+log() { if [[ $mode == command ]]; then logger -t dictate-f3 -- "$*" || true; fi; }
+status() {
+  log "$*"
+  hyprctl notify -1 1200 'rgb(55ddaa)' "Dicteren: $*" >/dev/null || true
+}
+d="$XDG_RUNTIME_DIR/$mode"
+mkdir -p "$d"
+if [[ $1 == abort && $mode == command ]]; then
+  touch "$d/cancel"
+  if [[ -s $d/session ]] && read -r leader birth <"$d/session" &&
+    [[ $leader =~ ^[1-9][0-9]+$ && $leader -gt 1 && -r /proc/$leader/stat ]] &&
+    awk -v p="$leader" -v b="$birth" '$5==p && $6==p && $22==b {ok=1} END {exit !ok}' "/proc/$leader/stat"; then
+    kill -TERM -- "-$leader" 2>/dev/null || true
+    status 'F3 — Gestopt'
+  else
+    status 'F3 — Geen actieve opdracht'
+  fi
+  exit 0
+fi
+if [[ $mode == command && $1 == start ]]; then
+  exec setsid -f -w bash "$PWD/toggle" session command
+fi
+exec 9>"$d/lock"
+if [[ $1 == stop ]]; then
+  touch "$d/stop"
+  exit
+fi
+if ! flock -n 9; then
+  if [[ $mode == command ]]; then
+    touch "$d/cancel"
+    status 'F3 — Stop aangevraagd'
+  else
+    status 'Vorige opdracht nog bezig'
+  fi
+  exit 0
+fi
+rm -f "$d/cancel"
+exec 8>"$XDG_RUNTIME_DIR/dictate-mic.lock"
+flock -n 8 || {
+  status 'Microfoon bezet'
+  exit 0
+}
+rm -f "$d/stop"
+cleanup() {
+  if [[ -n ${dictator:-} ]]; then kill "$dictator" 2>/dev/null || true; fi
+  if [[ -n ${live:-} ]]; then kill "$live" 2>/dev/null || true; fi
+  if [[ -n ${pid:-} ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+  rm -f "$d/session" "$d/closed" "$d/partial" "$d/transcript" "$d/inserted"
+  rm -f "$d/voice.wav" "$d/stop" "$d"/part-*.wav
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+if [[ $mode == command ]]; then
+  awk '{print $1, $22}' "/proc/$$/stat" >"$d/session"
+  [[ ! -e $d/cancel ]] || exit 0
+fi
+trap 'status "Fout op regel $LINENO"' ERR
+window() { hyprctl activewindow -j | jq -er .address; }
+rm -f "$d/closed" "$d/partial" "$d/transcript" "$d/voice.wav" "$d/inserted"
+timeout --foreground 185 pw-record --rate 16000 --channels 1 --format s16 "$d/voice.wav" 9>&- 8>&- &
+pid=$!
+if [[ $mode == command ]] && grep -qx 'F3_STT=live' "$config"; then
+  "$python" -m dictate.live "$d" 9>&- 8>&- &
+  live=$!
+fi
+if [[ $mode == dictate ]]; then
+  target=$(window)
+  if [[ -x $data/whisper-live/bin/dictate-whisper ]]; then
+    "$python" -m dictate.dictation "$d" "$target" 9>&- 8>&- &
+    dictator=$!
+  fi
+fi
+if [[ $mode == command ]]; then status 'F3 — Spraakopdracht…'; else status 'Ik luister…'; fi
+SECONDS=0
+while [[ ! -e $d/stop && $SECONDS -lt 180 ]]; do
+  kill -0 "$pid"
+  sleep .04
+done
+released=$EPOCHREALTIME
+# Neem ook het einde van het laatste woord mee bij het loslaten van F2.
+sleep .15
+kill -TERM "$pid"
+wait "$pid" || true
+unset pid
+touch "$d/closed"
+[[ -s $d/voice.wav ]] || {
+  status 'Lege opname'
+  exit 0
+}
+if [[ -n ${dictator:-} ]]; then
+  rc=0
+  wait "$dictator" || rc=$?
+  unset dictator
+  case $rc in
+    0) exit 0 ;;
+    3) status 'Van venster gewisseld, dicteren gestopt'; exit 0 ;;
+    4) status 'Geen spraak herkend'; exit 0 ;;
+  esac
+  # Never duplicate already inserted text on failure.
+  if [[ -e $d/inserted ]]; then status 'Live dicteren onderbroken'; exit 1; fi
+fi
+text=''
+if [[ -n ${live:-} ]]; then
+  for _ in {1..48}; do
+    [[ -s $d/transcript ]] && break
+    kill -0 "$live" 2>/dev/null || break
+    sleep .025
+  done
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  unset live
+  if [[ -s $d/transcript ]]; then
+    text=$(<"$d/transcript")
+    log 'stt=live'
+  else log 'live fallback'; fi
+  rm -f "$d/transcript" "$d/partial"
+fi
+if [[ -z $text ]]; then
+  status 'Verwerken…'
+  prompt=''
+  beam=4
+  if [[ $mode == command ]]; then
+    prompt='Hyprland, Qutebrowser, Spotify, OpenCode, terminal, GPU, btop, Git status, Firefox.'
+    beam=1
+  fi
+  args=(-m "$data/large-v3-turbo-q5.bin" -l auto --prompt "$prompt" -bs "$beam" -bo "$beam" -nt -np -sns)
+  rm -f "$d"/part-*.wav
+  if [[ $mode != command || $(stat -c %s "$d/voice.wav") -gt 192000 ]] && "$python" -m dictate.split "$d/voice.wav" && [[ -f $d/part-0001.wav ]]; then
+    for part in "$d"/part-*.wav; do args+=(-f "$part"); done
+  else
+    args+=(-f "$d/voice.wav")
+  fi
+  if ! text=$(VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json "$data/gpu/bin/whisper-cli" "${args[@]}"); then
+    log 'GPU-fout; CPU fallback'
+    text=$("$data/tools/bin/whisper-cli" "${args[@]}")
+  fi
+fi
+text=$(printf '%s' "$text" | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')
+if [[ -z $text ]]; then
+  status 'Geen spraak herkend'
+elif [[ $mode == command ]]; then
+  rm -f "$d/voice.wav" "$d"/part-*.wav
+  exec 8>&-
+  log "transcript_chars=${#text} elapsed=${SECONDS}s"
+  status 'F3 — Opdracht verwerken…'
+  printf '%s' "$text" | F3_RELEASED="$released" "$python" -m dictate 9>&-
+elif [[ $(window) == "$target" ]]; then
+  printf '%s' "$text" | "$data/tools-1/bin/wtype" -
+else
+  status 'Ander venster, tekst niet ingevoerd'
+fi

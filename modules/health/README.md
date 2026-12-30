@@ -54,11 +54,19 @@ Everything below is relative to `~/Documents/health` (private, mode 0700):
   up. Back up raw snapshots separately with encryption. Local permissions do
   not encrypt the disk or swap.
 
-`health-status` reads the last received export time from the running local
-Syncthing API. It profiles the newest archived snapshot, counting all Huawei
-tables. Valid counts use explicit numeric bounds in `status.py`, not medical
+`health-status` separates the last confirmed export transfer reported by
+Syncthing, the incoming replica's source mtime and local ctime, its accepted
+signature in the ingestion index, the newest archive, and the snapshot
+actually published to Grafana. Source mtime is not the phone's last sensor
+measurement; ctime is a local metadata-change timestamp, not proof of transfer.
+It profiles the published immutable snapshot, counting all Huawei tables. Valid counts use explicit numeric bounds in `status.py`, not medical
 quality criteria. NULL, nonnumeric, -1 and out-of-range values count as
-missing. Zero steps count; zero pulse does not. Unmapped fields and dictionary
+missing. Zero steps count; zero pulse does not. Huawei activity/workout
+`HEART_RATE` signed-byte encodings -128 through -2 are decoded to 128 through
+254 before validation; -1 remains missing. This is query-time decoding only:
+raw snapshots are not modified. The activity dashboard uses the same
+interpretation and normalizes epoch units before filtering by time.
+Unmapped fields and dictionary
 codes are not interpreted. Times are inferred per value (s/ms/us/ns, 2000 to
 now + 5 min). Freshness uses the latest recognized measurement. Intervals are
 positive gaps across each table/field; simultaneous rows still count. With
@@ -88,13 +96,27 @@ journalctl --user -u health-ingest -u health-grafana -n 40
 systemctl --user start health-ingest.service
 ```
 
-If the phone connects but sends nothing, check the exact folder ID and share
-selection, Android storage access and export schedule. An export that changes
-during copying, has a SQLite sidecar, or fails `quick_check` isn't archived.
-Wait for a complete standalone export. The timer retries after 15 minutes.
-If a rapid series of events exhausts systemd's start limit, reset the failed
-units and restart the path. For a cached Grafana connection restart
-`systemctl --user restart health-grafana`.
+A current Gadgetbridge app does **not** imply a current SQLite export.
+Watch-to-phone synchronization and database export are separate steps. If the
+replica source mtime is old, open Gadgetbridge → Settings → Automations, check
+the database export interval and destination, then use **Run AutoExport now**
+([official instructions](https://gadgetbridge.org/internals/automations/auto-export/)).
+Check that Syncthing-Fork sees the new export and the devices are connected.
+
+If the replica changes but its signature is not indexed, run
+`systemctl --user start health-ingest.service` and inspect the ingestion journal.
+An export that changes during copying, has a SQLite sidecar, or fails
+`quick_check` isn't archived. Wait for a complete standalone export. The timer
+retries after 15 minutes. A duplicate with another filename may have a shared
+archive entry under the other alias. If a rapid series of events exhausts the
+systemd start limit, reset the failed units and restart the path.
+
+If the published snapshot does not match the latest archive, run ingestion
+again. If the published snapshot matches but its measurement time is old,
+the export itself may lack newer usable measurements. Refresh the dashboard
+and compare its activity panel with `health-status` (which includes auxiliary
+modalities). The pinned SQLite datasource opens and closes its database
+connection per query, so restarting Grafana is not the first diagnostic step.
 
 Run fixture tests without touching the live directory, from the flake root:
 

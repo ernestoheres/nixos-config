@@ -2,7 +2,8 @@
 let
   datasource = { type = "frser-sqlite-datasource"; uid = "gadgetbridge"; };
   period = "TIMESTAMP BETWEEN ($__from / 1000) AND ($__to / 1000)";
-  activity = "FROM HUAWEI_ACTIVITY_SAMPLE WHERE ${period}";
+  activitySource = "(${builtins.readFile ./activity.sql})";
+  activity = "FROM ${activitySource} WHERE ${period}";
   pulse = "HEART_RATE BETWEEN 1 AND 254";
   panel = id: title: type: x: y: w: h: sql: {
     inherit id title type datasource;
@@ -53,7 +54,7 @@ let
     graph id title x 22 8 color unit ''
       WITH samples AS (
         SELECT CASE WHEN TIMESTAMP >= 1000000000000 THEN TIMESTAMP / 1000 ELSE TIMESTAMP END AS time,
-          ${value} AS "${title}" FROM HUAWEI_${table}_SAMPLE WHERE ${predicate}
+          ${value} AS "${title}" FROM ${if table == "ACTIVITY" then activitySource else "HUAWEI_${table}_SAMPLE"} WHERE ${predicate}
       ) SELECT * FROM samples WHERE time BETWEEN $__from / 1000 AND $__to / 1000 ORDER BY time
     '';
 in
@@ -75,13 +76,14 @@ in
       SELECT SUM(STEPS) ${activity} AND STEPS >= 0
     '')
     (stat 4 "Laatste activiteit in export" "light-blue" "dateTimeFromNow" ''
-      SELECT MAX(TIMESTAMP) * 1000 FROM HUAWEI_ACTIVITY_SAMPLE WHERE STEPS >= 0 OR ${pulse}
+      SELECT MAX(TIMESTAMP) * 1000 FROM ${activitySource}
+      WHERE STEPS >= 0 OR ${pulse} OR SPO BETWEEN 1 AND 100
     '')
     (graph 5 "Hartslag" 0 4 14 "light-red" "suffix: bpm" ''
       SELECT TIMESTAMP AS time, HEART_RATE AS Hartslag ${activity} AND ${pulse} ORDER BY time
     '')
     (graph 6 "Stappen per 5 minuten" 14 4 10 "light-green" "short" ''
-      SELECT (TIMESTAMP / 300) * 300 AS time, SUM(STEPS) AS Stappen
+      SELECT (CAST(TIMESTAMP AS INTEGER) / 300) * 300 AS time, SUM(STEPS) AS Stappen
       ${activity} AND STEPS >= 0 GROUP BY time ORDER BY time
     '')
     (panel 7 "Laatste 7 dagen met activiteit" "table" 0 13 14 8 ''
@@ -90,13 +92,13 @@ in
         MIN(HEART_RATE) FILTER (WHERE ${pulse}) AS "Min. bpm",
         ROUND(AVG(HEART_RATE) FILTER (WHERE ${pulse})) AS "Gem. bpm",
         MAX(HEART_RATE) FILTER (WHERE ${pulse}) AS "Max. bpm"
-      FROM HUAWEI_ACTIVITY_SAMPLE WHERE STEPS >= 0 OR ${pulse}
+      FROM ${activitySource} WHERE TIMESTAMP IS NOT NULL AND (STEPS >= 0 OR ${pulse})
       GROUP BY Dag ORDER BY Dag DESC LIMIT 7
     '')
     (panel 8 "Beschikbare metingen in export" "table" 14 13 10 8 ''
-      SELECT 'Hartslag' AS Sensor, COUNT(*) AS Aantal FROM HUAWEI_ACTIVITY_SAMPLE WHERE ${pulse}
-      UNION ALL SELECT 'Stappen', COUNT(*) FROM HUAWEI_ACTIVITY_SAMPLE WHERE STEPS >= 0
-      UNION ALL SELECT 'SpO₂', COUNT(*) FROM HUAWEI_ACTIVITY_SAMPLE WHERE SPO BETWEEN 1 AND 100
+      SELECT 'Hartslag' AS Sensor, COUNT(*) AS Aantal FROM ${activitySource} WHERE ${pulse}
+      UNION ALL SELECT 'Stappen', COUNT(*) FROM ${activitySource} WHERE STEPS >= 0
+      UNION ALL SELECT 'SpO₂', COUNT(*) FROM ${activitySource} WHERE SPO BETWEEN 1 AND 100
       UNION ALL SELECT 'Stress', COUNT(*) FROM HUAWEI_STRESS_SAMPLE WHERE STRESS BETWEEN 1 AND 100
       UNION ALL SELECT 'HRV', COUNT(*) FROM HUAWEI_HRV_VALUE_SAMPLE WHERE VALUE BETWEEN 1 AND 65534
       UNION ALL SELECT 'Slaapfasen', COUNT(*) FROM HUAWEI_SLEEP_STAGE_SAMPLE WHERE STAGE BETWEEN 0 AND 254

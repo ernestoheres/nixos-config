@@ -5,6 +5,7 @@ let
   state = "${home}/.local/state/syncthing";
   folderId = "feney-wlop1"; # Health in Syncthing-Fork
   python = pkgs.python3.withPackages (p: [ p.polars ]);
+  scripts = ./.;
   unitConfig.ConditionUser = username;
 in
 {
@@ -78,7 +79,7 @@ in
   users.users.${username} = {
     linger = true;
     packages = [ (pkgs.writeShellScriptBin "health-status" ''
-      exec ${python}/bin/python ${./status.py} ${root} ${folderId}
+      exec ${python}/bin/python ${scripts}/status.py ${root} ${folderId}
     '') ];
   };
   systemd.user.services.health-ingest = {
@@ -87,7 +88,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       UMask = "0077";
-      ExecStart = "${pkgs.python3}/bin/python ${./ingest.py} ${root}";
+      ExecStart = "${pkgs.python3}/bin/python ${scripts}/ingest.py ${root}";
     };
   };
   systemd.user.paths.health-ingest = {

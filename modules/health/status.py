@@ -12,6 +12,8 @@ from pathlib import Path
 
 import polars as pl
 
+from ingest import NAMES, signature
+
 
 def last_sync(folder_id):
     try:
@@ -54,6 +56,11 @@ def epochs(series):
     return result, "/".join(units) or "unknown"
 
 
+def decode_heart_rate(values):
+    signed = values.is_between(-128, -2) & (values == values.floor())
+    return (values + 256).zip_with(signed.fill_null(False), values)
+
+
 def intervals(ts):
     delta = ts.drop_nulls().sort().diff().drop_nulls()
     positive = delta.filter(delta > 0)
@@ -94,6 +101,10 @@ def profile(db):
             print(f"  interval min/median/max: {intervals(ts)}")
         for key, (low, high) in bounds.items():
             values = frame[key].cast(pl.Float64)
+            if key == "HEART_RATE" and name.upper() in (
+                "HUAWEI_ACTIVITY_SAMPLE", "HUAWEI_WORKOUT_DATA_SAMPLE"
+            ):
+                values = decode_heart_rate(values)
             valid = (values.is_finite() & (values >= low)).fill_null(False)
             if high is not None:
                 valid &= values <= high
@@ -108,20 +119,66 @@ def profile(db):
     return latest
 
 
+def utc_time(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+
+def replica_status(root):
+    """Distinguish source-file freshness from ingestion and measurement age."""
+    incoming = root / "incoming/gadgetbridge"
+    index = root / "metadata/ingest.sqlite"
+    for name in NAMES:
+        src = incoming / name
+        try:
+            info = src.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            print(f"Replica {name}: unavailable ({exc})")
+            continue
+        print(f"Replica {name}: source mtime {utc_time(info.st_mtime)}, "
+              f"local ctime {utc_time(info.st_ctime)} ({info.st_size:,} bytes)")
+        try:
+            stamp = signature(src)
+        except (OSError, ValueError) as exc:
+            print(f"  Not ready for ingestion: {exc}")
+            continue
+        try:
+            with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                row = db.execute("SELECT filename FROM snapshots WHERE source=? AND signature=?",
+                                 (name, str(stamp))).fetchone()
+            if row and (root / "raw/gadgetbridge" / row[0]).is_file():
+                print("  Current replica signature: accepted")
+            else:
+                print("  Current replica signature: not indexed (pending, or duplicate alias)")
+        except sqlite3.Error:
+            print("  Current replica signature: index unavailable")
+    if not any((incoming / name).exists() for name in NAMES):
+        print("Replica: no supported export filename found")
+
+
 def status(root, folder_id):
+    print("Last confirmed Syncthing file transfer:", last_sync(folder_id))
+    replica_status(root)
     files = sorted((root / "raw/gadgetbridge").glob("*_*.sqlite"))
-    print("Last successful synchronization:", last_sync(folder_id))
     print("Archived snapshots:", len(files))
-    if not files:
-        print("Waiting for a validated Gadgetbridge export.")
+    if files:
+        print(f"Latest archive: {files[-1].name.split('_')[0]} ({files[-1].stat().st_size:,} bytes)")
+    target = root / "processed/latest.sqlite"
+    if not target.is_file():
+        print("Published snapshot: missing; run health-ingest.service.")
         return
-    file = files[-1]
-    print(f"Latest archive: {file.name.split('_')[0]} ({file.stat().st_size:,} bytes)")
-    with closing(sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+    if files and target.samefile(files[-1]):
+        print("Published snapshot: matches latest archive")
+    else:
+        print("Published snapshot: does not match latest archive; run health-ingest.service.")
+    # Read the same atomically published file as Grafana, not an arbitrary
+    # newer raw snapshot. An immutable connection is safe for this inode.
+    with closing(sqlite3.connect(target.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         latest = profile(db)
     if latest:
-        print("Latest measurement:", datetime.fromtimestamp(latest, timezone.utc).isoformat())
+        print("Latest measurement:", utc_time(latest))
         print("Freshness:", timedelta(seconds=int(max(0, time.time() - latest))), "old")
     else:
         print("Latest measurement / freshness: unknown")
